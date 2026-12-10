@@ -16,10 +16,13 @@
       (➕ รวมกลุ่มกับบิลโอนเดิม).
    ③ จับคู่แล้ว: confirmed pairs and groups; a pair's slip can be changed (to any slip) or the pair undone; a group
       is opened in the ➕ box with ✏️ แก้กลุ่ม, or undone.
-4. 📥 PDF (A4 portrait): pairs show the bill top-left and the slip bottom-right, as large as fits without covering;
-   a group shows its bills in a grid with its slips below (one slip bottom-right, several side by side).
-   Without order files: one PDF, unpaired slips first, then the pairs. With order files: one PDF per file, in the
-   file's line order; an amount found in several files is put where the user chooses; file names are editable.
+4. ④ Preview และดาวน์โหลด PDF (A4 portrait): pairs show the bill top-left and the slip bottom-right, as large as fits
+   without covering; a group shows its bills in a grid with its slips below (one slip bottom-right, several side by
+   side). Without order files: one PDF, unpaired slips first, then the pairs. With order files: one PDF per file, in
+   the file's line order; an amount found in several files is put where the user chooses; file names are editable.
+   The Preview (a fragment with the bill_match_preview editor) shows every page of the chosen file: pictures can be
+   moved and resized (paired ones not removed), pages inserted, and extra pictures / PDF pages (one picture per page)
+   placed by hand. The downloads use what the preview shows (bill_match.compose + render_pdf).
 
 Every picture can be clicked to see it large (a CSS-only lightbox; the pictures are served as Streamlit media files).
 """
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 import zipfile
 
@@ -35,10 +39,12 @@ import streamlit as st
 from PIL import Image
 
 import bill_match as bm
+import bill_match_preview as bmp
 
 UP_TYPES = ["jpg", "jpeg", "png", "webp", "zip"]
 LETTERS = "กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภม"
 NONE = ""            # file choice: in no order file
+ALL = "__all__"      # the output with every receipt in one file (not by order file)
 
 _CSS = """<style>
 .bmlb{position:relative}
@@ -621,19 +627,21 @@ def render(show_flash=None) -> None:
     _grid(pairs, draw_done, 2, wide=lambda p: len(p[0]) + len(p[1]) > 2)
 
     # ---------------- 4. PDF ---------------- #
-    st.subheader("④ ดาวน์โหลด PDF")
+    st.subheader("④ Preview และดาวน์โหลด PDF")
     waiting = len(sug["pairs"]) + len(sug["choices"])
     if waiting:
         st.warning(f"ยังมี {waiting} คู่รอยืนยันในข้อ ① — PDF จะมีเฉพาะคู่ที่ยืนยันแล้ว")
-    data = {i: by_id[i]["data"] for i in by_id}
+    outs = []
     if orders:
-        _by_files(orders, slip_amt, bill_amt, pairs, by_id, order, data)
-        with st.expander("ไฟล์เดียวรวมทุกใบ (ไม่เรียงตามไฟล์ลำดับ)"):
-            _single(slips, bills, pairs, data, "bm_extra1")
+        plan = _by_files(orders, slip_amt, bill_amt, pairs, by_id, order)
+        outs = [{"key": o["key"], "base": o["name"], "pages": plan["pages"][o["key"]], "cover": o["data"],
+                 "missing": len(plan["missing"][o["key"]])} for o in orders]
     else:
         st.caption("อยากเรียงใบเสร็จตามไฟล์ (เช่น 16-11.pdf) และได้ PDF แยกตามไฟล์: อัปไฟล์นั้นในช่อง "
                    "\"ไฟล์ลำดับ (PDF)\" ด้านบน")
-        _single(slips, bills, pairs, data, "bm_extra")
+    outs.append({"key": ALL, "base": "จับคู่บิล", "pages": [], "cover": None, "missing": 0})
+    paired_bills = {b for bs, _ in pairs for b in bs}
+    _preview(outs, slips, [b for b in bills if b not in paired_bills], pairs, by_id, order, slip_amt)
 
 
 def _group_builder(slips, bills, all_slips, all_bills, open_slips, open_bills, slip_amt, bill_amt, read, by_id,
@@ -713,25 +721,10 @@ def _group_builder(slips, bills, all_slips, all_bills, open_slips, open_bills, s
         k2.button("ล้างที่เลือก", key="bm_g_clear", on_click=_clear_builder, type="tertiary")
 
 
-def _single(slips: list[str], bills: list[str], pairs: list[tuple], data: dict, key: str) -> None:
-    """One PDF with everything: unpaired slips, then the pairs (and the unpaired bills when asked)."""
-    paired_bills = {b for bs, _ in pairs for b in bs}
-    extra = [b for b in bills if b not in paired_bills]
-    add_extra = False
-    if extra:
-        add_extra = st.checkbox(f"ใส่บิลเขียนมือที่ยังไม่มีคู่ ({len(extra)} รูป) ไว้ท้ายไฟล์ด้วย", key=key)
-    pages = bm.page_plan(slips, pairs, extra if add_extra else [])
-    lone = len(slips) - sum(len(ss) for _, ss in pairs)
-    st.caption(f"PDF {len(pages)} หน้า (A4 แนวตั้ง): บิลโอนที่ไม่มีคู่ {lone} หน้า แล้วต่อด้วยคู่บิล {len(pairs)} หน้า "
-               f"(บิลเขียนมือมุมซ้ายบน บิลโอนมุมขวาล่าง ไม่ทับกัน • กลุ่มหลายใบ: บิลเขียนมือเรียงด้านบน บิลโอนด้านล่าง)"
-               + (f" และบิลเขียนมือที่ไม่มีคู่ {len(extra)} หน้า" if add_extra else ""))
-    st.download_button("📥 ดาวน์โหลด PDF", data=lambda: bm.build_pdf(pages, data), file_name="จับคู่บิล.pdf",
-                       mime="application/pdf", type="primary", on_click="ignore", key=f"{key}_dl")
-
-
 def _by_files(orders: list[dict], slip_amt: dict, bill_amt: dict, pairs: list[tuple], by_id: dict,
-              order: dict, data: dict) -> None:
-    """One PDF per order file, the receipts in the file's line order."""
+              order: dict) -> dict:
+    """One PDF per order file, the receipts in the file's line order: what goes in which file (the user answers the
+    doubtful ones). Returns bill_match.plan_by_files()."""
     choice = _state("bm_file_choice", {})
     names = _state("bm_names", {})
     units = bm.order_units(slip_amt, bill_amt, pairs)
@@ -811,32 +804,221 @@ def _by_files(orders: list[dict], slip_amt: dict, bill_amt: dict, pairs: list[tu
                          "เว้นแต่เลือกใส่เอง (ใส่ไว้ท้ายไฟล์)"):
             _grid(loose, lambda uid: draw_unit(uid, [NONE] + list(title), "loose"), 2)
 
-    # --- downloads, one per file; the names start as the uploaded names and can be changed
-    st.markdown("**ดาวน์โหลด** — แก้ชื่อไฟล์ได้ในช่องชื่อ")
-    cover = st.checkbox("ใส่หน้าของไฟล์ลำดับ (ใบรับรองฯ ที่อัปโหลด) ไว้หน้าแรกของแต่ละไฟล์", key="bm_cover")
-    outs = []
-    for o in orders:
-        pages = plan["pages"][o["key"]]
+    return plan
+
+
+# --------------------------------------------------------------------------- #
+# ④ Preview: every page as it will print, editable (bill_match_preview), then the downloads
+# --------------------------------------------------------------------------- #
+def _extras(ups) -> list[dict]:
+    """Extra pictures for the preview: an uploaded picture as it is, a PDF one picture per page.
+    -> [{'id', 'name', 'data', 'kind' ('img' / 'pdf'), 'small', 'size'}], in upload order."""
+    cache = _state("bm_extra_pics", {})
+    out, seen = [], set()
+    for u in ups or []:
+        data = u.getvalue()
+        h = hashlib.sha1(data).hexdigest()[:10]
+        if h not in cache:
+            items = []
+            try:
+                for n, (label, pdata, kind) in enumerate(bm.split_upload(u.name, data), 1):
+                    im = bm.open_image(pdata)
+                    items.append({"id": f"x-{h}-{n}", "name": label, "data": pdata, "kind": kind,
+                                  "small": _jpeg(im, 760, 80), "size": im.size})
+            except Exception:       # not a picture / a broken PDF
+                items = []
+            cache[h] = items
+        if not cache[h]:
+            st.warning(f"เปิดไฟล์ {u.name} ไม่ได้ (ใช้ได้เฉพาะรูป jpg / png / webp หรือ PDF)")
+        for x in cache[h]:
+            if x["id"] not in seen:
+                seen.add(x["id"])
+                out.append(x)
+    return out
+
+
+def _size(img: dict) -> tuple[int, int]:
+    sizes = _state("bm_sizes", {})
+    if img["id"] not in sizes:
+        sizes[img["id"]] = bm.image_size(img["data"])
+    return sizes[img["id"]]
+
+
+def _doc_changed() -> None:
+    """The preview sent the document after a change: keep it (by output file) for the preview and the PDF."""
+    v = st.session_state.get("bm_prev_ed")
+    doc = v.get("doc") if hasattr(v, "get") else getattr(v, "doc", None)
+    if not isinstance(doc, dict) or not isinstance(doc.get("out"), str) or not isinstance(doc.get("pages"), list):
+        return
+    edits = _state("bm_edit", {})
+    try:
+        ver = int(doc.get("ver") or 0)
+    except (TypeError, ValueError):
+        return
+    if ver > edits.get(doc["out"], {}).get("ver", 0):
+        edits[doc["out"]] = {"ver": ver, "pages": doc["pages"]}
+
+
+def _reset_doc(out: str) -> None:
+    _state("bm_edit", {}).pop(out, None)
+    rid = _state("bm_rid", {})
+    rid[out] = rid.get(out, 0) + 1
+
+
+def _save_opt(name: str, wkey: str) -> None:
+    _state("bm_opts", {})[name] = st.session_state.get(wkey)
+
+
+def _opt(name: str, wkey: str, default):
+    """A widget value kept in a plain dict (a widget's own key is dropped while the widget is not drawn)."""
+    opts = _state("bm_opts", {})
+    st.session_state[wkey] = opts.get(name, default)
+    return wkey
+
+
+@st.fragment
+def _preview(outs: list[dict], slips: list[str], lone_bills: list[str], pairs: list[tuple], by_id: dict,
+             order: dict, slip_amt: dict) -> None:
+    """Pick the file, check / change its pages in the editor, download. Runs as a fragment: a change in the editor
+    only redraws this part of the page."""
+    edits = _state("bm_edit", {})
+    rid = _state("bm_rid", {})
+    names = _state("bm_names", {})
+    opts = _state("bm_opts", {})
+    slip_set = set(slips)
+    by_files = len(outs) > 1
+
+    st.markdown("**Preview** — ทุกหน้าของ PDF เรียงลงมาตามที่จะพิมพ์ • ลากรูปเพื่อย้าย ลากมุมเพื่อย่อ/ขยาย "
+                "(รูปที่จับคู่แล้วย่อขยายได้แต่ลบไม่ได้) • กด ＋ ระหว่างหน้าเพื่อแทรกหน้า • "
+                "รูปหรือ PDF ที่อัปเพิ่มจะอยู่ด้านซ้าย ลากไปวางในหน้าไหนก็ได้")
+    ups = st.file_uploader("เพิ่มรูปหรือ PDF สำหรับวางเอง (PDF จะแยกออกมาเป็นรูปทีละหน้า)",
+                           type=["jpg", "jpeg", "png", "webp", "pdf"], accept_multiple_files=True, key="bm_extra_up")
+    extras = _extras(ups)
+
+    # which file
+    labels = {o["key"]: (f"📄 {names.get(o['key']) or o['base']}" if o["key"] != ALL else
+                         ("📄 รวมทุกใบในไฟล์เดียว (ไม่เรียงตามไฟล์ลำดับ)" if by_files else "📄 จับคู่บิล.pdf"))
+              for o in outs}
+    keys = [o["key"] for o in outs]
+    cur_key = opts.get("out") if opts.get("out") in keys else keys[0]
+    if by_files:
+        st.session_state["bm_prev_out"] = cur_key
+        st.selectbox("ไฟล์ที่ดู / แก้", keys, key="bm_prev_out", format_func=labels.get,
+                     on_change=_save_opt, args=("out", "bm_prev_out"))
+        cur_key = opts.get("out") if opts.get("out") in keys else keys[0]
+    cur = next(o for o in outs if o["key"] == cur_key)
+
+    # the one-file output: unpaired slips first, then the pairs (and the unpaired bills when asked)
+    all_out = outs[-1]
+    if lone_bills and (cur_key == ALL):
+        st.checkbox(f"ใส่บิลเขียนมือที่ยังไม่มีคู่ ({len(lone_bills)} รูป) ไว้ท้ายไฟล์ด้วย",
+                    key=_opt("lone", "bm_lone", False), on_change=_save_opt, args=("lone", "bm_lone"))
+    all_out["pages"] = bm.page_plan(slips, pairs, lone_bills if opts.get("lone") else [])
+
+    # pictures: the uploaded ones and the extras
+    sizes = {i: _size(by_id[i]) for i in by_id}
+    sizes.update({x["id"]: x["size"] for x in extras})
+    images = {i: by_id[i]["data"] for i in by_id}
+    images.update({x["id"]: x["data"] for x in extras})
+    pdf_pages = frozenset(x["id"] for x in extras if x["kind"] == "pdf")
+    known = frozenset(images)
+    framed = frozenset(slip_set) | pdf_pages
+    size_of = sizes.__getitem__
+
+    def compose(o: dict) -> list[dict]:
+        return bm.compose(o["pages"], (edits.get(o["key"]) or {}).get("pages"), size_of, known, framed)
+
+    doc = compose(cur)
+    in_files = {i for o in outs if o["key"] != ALL for p in o["pages"] for i in bm.page_images(p)}
+    in_cur = {i for p in cur["pages"] for i in bm.page_images(p)}
+    tray_main = [i for i in by_id if i not in in_files and i not in in_cur]
+    tray = [{"title": "รูป / PDF ที่อัปเพิ่ม", "ids": [x["id"] for x in extras]},
+            {"title": "รูปที่ยังไม่อยู่ใน PDF", "ids": tray_main}]
+
+    ex_by_id = {x["id"]: x for x in extras}
+    want = {it["img"] for p in doc for it in p["items"]} | set(tray_main) | set(ex_by_id)
+    imgs = {}
+    for i in want:
+        if i in by_id:
+            imgs[i] = {"u": _media_url(_pictures(by_id[i])[0], f"{i}-s"), "w": sizes[i][0], "h": sizes[i][1],
+                       "n": f"รูปที่ {order[i]} • " + ("บิลโอน" if i in slip_set else "เขียนมือ"), "f": i in slip_set}
+        elif i in ex_by_id:
+            x = ex_by_id[i]
+            imgs[i] = {"u": _media_url(x["small"], f"{i}-s"), "w": x["size"][0], "h": x["size"][1], "n": x["name"],
+                       "f": x["kind"] == "pdf"}
+
+    def label(page: tuple) -> str:
+        if page[0] == "pair":
+            bs, ss = page[1], page[2]
+            what = "คู่บิล" if len(bs) == 1 and len(ss) == 1 else f"กลุ่ม {len(bs)}+{len(ss)} ใบ"
+            amts = [slip_amt.get(x) for x in ss]
+            total = f" • {bm.money(sum(amts))}" if None not in amts else ""
+            return f"{what} • รูปที่ {' + '.join(str(order[i]) for i in bs + ss)}{total}"
+        a = slip_amt.get(page[1])
+        what = "บิลโอนอย่างเดียว" if page[0] == "slip" else "บิลเขียนมืออย่างเดียว"
+        return f"{what} • รูปที่ {order[page[1]]}" + (f" • {bm.money(a)}" if a is not None else "")
+
+    def item(it: dict) -> dict:
+        return {k: (round(it[k], 2) if k in "xywh" else it[k]) for k in ("img", "x", "y", "w", "h", "fixed", "frame")}
+
+    pages = [{"key": p["key"], "auto": p["auto"], "label": label(p["page"]) if p["auto"] else "",
+              "items": [item(it) for it in p["items"]],
+              "dflt": [item(it) for it in p["default"]] if p["auto"] else None} for p in doc]
+    sig = hashlib.sha1(json.dumps([cur_key, [p["key"] for p in doc if p["auto"]], tray, sorted(imgs),
+                                   rid.get(cur_key, 0)], ensure_ascii=False).encode()).hexdigest()[:16]
+    data = {"out": cur_key, "sig": sig, "ver": (edits.get(cur_key) or {}).get("ver", 0), "pw": bm.PAGE_W,
+            "ph": bm.PAGE_H, "pages": pages, "imgs": imgs, "tray": tray}
+    if cur_key != ALL and opts.get("cover"):
+        st.caption("📎 หน้าของไฟล์ลำดับ (ใบรับรองฯ) จะอยู่หน้าแรกของไฟล์นี้ด้วย (ไม่แสดงใน Preview)")
+    bmp.editor(data, key="bm_prev_ed", on_change=_doc_changed)
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    if cur_key in edits:
+        manual = sum(1 for p in doc if not p["auto"])
+        c1.caption(f"✏️ ไฟล์นี้แก้ใน Preview แล้ว ({len(doc)} หน้า"
+                   + (f" รวมหน้าที่เพิ่มเอง {manual} หน้า" if manual else "") + ") — ดาวน์โหลดจะได้ตามที่เห็น")
+        c2.button("↺ ล้างที่แก้ในไฟล์นี้", key="bm_prev_reset", on_click=_reset_doc, args=(cur_key,),
+                  type="tertiary", help="กลับไปเป็นหน้าแบบอัตโนมัติทั้งไฟล์ (หน้าที่เพิ่มเองจะหายไป)")
+    else:
+        c1.caption(f"{len(doc)} หน้า (A4 แนวตั้ง) • ยังไม่ได้แก้")
+
+    # ---- downloads (every file uses what was set in the preview)
+    def make_pdf(o: dict, cover: bool):
+        def make():
+            body = bm.render_pdf([p["items"] for p in compose(o)], images, sharp=pdf_pages)
+            return bm.with_cover(o["cover"], body) if cover and o["cover"] else body
+        return make
+
+    if not by_files:
+        st.download_button("📥 ดาวน์โหลด PDF", data=make_pdf(all_out, False), file_name="จับคู่บิล.pdf",
+                           mime="application/pdf", type="primary", on_click="ignore", key="bm_dl_all",
+                           disabled=not doc)
+        return
+    st.markdown("**ดาวน์โหลด** — แก้ชื่อไฟล์ได้ในช่องชื่อ • ทุกไฟล์ได้ตามที่จัดใน Preview")
+    cover = st.checkbox("ใส่หน้าของไฟล์ลำดับ (ใบรับรองฯ ที่อัปโหลด) ไว้หน้าแรกของแต่ละไฟล์",
+                        key=_opt("cover", "bm_cover", False), on_change=_save_opt, args=("cover", "bm_cover"))
+    files = [o for o in outs if o["key"] != ALL]
+    made = []
+    for o in files:
+        if o["key"] not in names:
+            names[o["key"]] = o["base"]
+        n_pages = len(compose(o))
         c1, c2, c3 = st.columns([3, 2, 2], vertical_alignment="bottom")
         nk = f"bm_nm_{o['key']}"
         st.session_state[nk] = names[o["key"]]
-        c1.text_input(f"ชื่อไฟล์ (จาก {o['name']}.pdf)", key=nk, on_change=_save_name, args=(o["key"],))
-        fname = _file_name(names[o["key"]], o["name"])
-        c2.caption(f"{len(pages)} หน้า" + (f" • ขาด {len(plan['missing'][o['key']])} รายการ"
-                                          if plan["missing"][o["key"]] else ""))
-
-        def make(pages=pages, o=o, with_cover=cover):
-            body = bm.build_pdf(pages, data)
-            return bm.with_cover(o["data"], body) if with_cover else body
+        c1.text_input(f"ชื่อไฟล์ (จาก {o['base']}.pdf)", key=nk, on_change=_save_name, args=(o["key"],))
+        fname = _file_name(names[o["key"]], o["base"])
+        c2.caption(f"{n_pages} หน้า" + (" • แก้แล้ว" if o["key"] in edits else "")
+                   + (f" • ขาด {o['missing']} รายการ" if o["missing"] else ""))
+        make = make_pdf(o, cover)
         c3.download_button(f"📥 {fname}", data=make, file_name=fname, mime="application/pdf", type="primary",
-                           on_click="ignore", key=f"bm_dl_{o['key']}", disabled=not pages, width="stretch")
-        if pages:
-            outs.append((fname, make))
-    if len(outs) > 1:
-        def make_zip(outs=outs):
+                           on_click="ignore", key=f"bm_dl_{o['key']}", disabled=not n_pages, width="stretch")
+        if n_pages:
+            made.append((fname, make))
+    if len(made) > 1:
+        def make_zip(made=made):
             buf, used = io.BytesIO(), set()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-                for fname, make in outs:
+                for fname, make in made:
                     n, stem = 1, fname[:-4]
                     while fname in used:
                         n += 1
@@ -844,5 +1026,9 @@ def _by_files(orders: list[dict], slip_amt: dict, bill_amt: dict, pairs: list[tu
                     used.add(fname)
                     z.writestr(fname, make())
             return buf.getvalue()
-        st.download_button(f"📦 ดาวน์โหลดทั้ง {len(outs)} ไฟล์ (.zip)", data=make_zip, file_name="จับคู่บิล.zip",
+        st.download_button(f"📦 ดาวน์โหลดทั้ง {len(made)} ไฟล์ (.zip)", data=make_zip, file_name="จับคู่บิล.zip",
                            mime="application/zip", on_click="ignore", key="bm_dl_zip")
+    n_all = len(compose(all_out))
+    st.download_button(f"📥 รวมทุกใบในไฟล์เดียว ({n_all} หน้า)", data=make_pdf(all_out, False),
+                       file_name="จับคู่บิล.pdf", mime="application/pdf", on_click="ignore", key="bm_dl_all",
+                       disabled=not n_all)
