@@ -214,7 +214,7 @@ Every picture on the page can be clicked to see it large (click again or ✕ to 
 6. **③ จับคู่แล้ว**: confirmed pairs and groups, with both totals. A pair's slip can be changed to any slip in the
    dropdown. ✏️ แก้กลุ่ม opens a group in the ➕ section to add or remove pictures or fix amounts; ↩️ ยกเลิกคู่ /
    ยกเลิกกลุ่ม sends them all back to ②.
-7. **④ ดาวน์โหลด PDF** (no order files): A4 portrait, like the Canva files. First every slip without a confirmed bill,
+7. **④ Preview และดาวน์โหลด PDF** (no order files): A4 portrait, like the Canva files. First every slip without a confirmed bill,
    one per page and centred, then one page per confirmed pair. Both groups follow the slip upload order. A tick box
    adds the unpaired bills at the end.
    On a pair page the bill is top-left and the slip bottom-right, **never covering each other**: the page is split
@@ -230,6 +230,22 @@ Every picture on the page can be clicked to see it large (click again or ✕ to 
    * Lines with no receipt are listed (❌ in each file's table).
    * Each output's name starts as the uploaded file's name and can be edited. One button per file, plus a .zip of
      all. A tick box puts the order file's own pages in front.
+   * The one-file output (everything, not by order file) is still there as the last download.
+9. **Preview** (at the end of ④, `bill_match_preview.py`): every page of the chosen output file, one under the other,
+   as it will print. Changes are kept per output file, and the downloads use them (the PDF matches the preview).
+   * Drag a picture to move it; drag a corner to resize it (the shape is kept). ⤢ เต็มหน้า fills the page.
+   * The paired pictures (🔒 จับคู่แล้ว) can be moved and resized on their page but **not removed**.
+   * ＋ แทรกหน้า between the pages (and ＋ เพิ่มหน้าท้ายไฟล์ at the end) adds an empty page; 🗑 removes a page that
+     was added by hand. The automatic pages cannot be removed.
+   * "เพิ่มรูปหรือ PDF": extra pictures, or PDFs **split into one picture per page**. They appear in the tray on the
+     left, with the uploaded pictures that are in no PDF yet. Drag one onto a page (an empty page: it fills the page),
+     onto a ＋ (a new page with it), or click it and then click a page. Pictures placed by hand can be dragged to
+     another page and removed (✕ เอาออก or Delete).
+   * ↶ ย้อนกลับ / Ctrl+Z undoes, ↺ จัดใหม่ puts a page's paired pictures back, ↺ ล้างที่แก้ในไฟล์นี้ drops every change
+     to the file. Arrow keys nudge the selected picture (Shift: 10 pt).
+   * The editor is a Streamlit custom component (`st.components.v2`, no build step) inside a fragment, so a change only
+     reruns the preview part. When pairs change later, edits stay on the pages whose pictures are the same, and the
+     added pages stay after the page they followed (`bill_match.compose`).
 
 ## Stack
 
@@ -258,7 +274,7 @@ Every picture on the page can be clicked to see it large (click again or ✕ to 
 | `stock.py` / `stock_page.py` | Stock page: data logic (codes, status, lots, history) / Streamlit UI |
 | `stock.json` | **Stock**: items with quantity, ขั้นต่ำ and expiry lots, plus 90 days of movements. Edited on the 📦 page |
 | `price_compare.py` / `compare_page.py` | Price comparison page: reading the price-list PDFs (text or OCR) and matching names / Streamlit UI |
-| `bill_match.py` / `bill_match_page.py` | Bill matching page: sorting and reading the pictures (RapidOCR), suggesting pairs, reading order files, building the PDFs / Streamlit UI |
+| `bill_match.py` / `bill_match_page.py` / `bill_match_preview.py` | Bill matching page: sorting and reading the pictures (RapidOCR), suggesting pairs, reading order files, building the PDFs / Streamlit UI / the page editor of the Preview (drag, resize, insert pages) |
 | `packages.txt` | System packages for Streamlit Cloud: Tesseract OCR with Thai, for scanned price lists (and the bill page when RapidOCR is missing) |
 
 ## Things worth knowing

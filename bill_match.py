@@ -16,6 +16,8 @@
   gets a page of its own (centred); a pair gets the handwritten bill top-left and the slip bottom-right.
   The two are as big as fits without covering each other (side by side or one above the other).
   Without order files: unpaired slips come first, then the pairs, each in upload order.
+  page_items() gives each page's pictures as boxes; compose() applies the user's preview changes (moved / resized
+  pictures, pages and pictures added by hand) and render_pdf() prints the boxes.
 * Order files (optional, e.g. 16-11.pdf, the ใบรับรองแทนใบเสร็จ made in Google Sheets): parse_order_pdf() reads
   their expense lines; plan_by_files() puts each pair / slip on the line with its amount, so every order file gets a
   PDF of its own with the receipts in the file's order. An amount found in several files is left for the user to
@@ -118,6 +120,14 @@ def open_image(data: bytes) -> Image.Image:
         bg.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
         im = bg
     return im
+
+
+def image_size(data: bytes) -> tuple[int, int]:
+    """(w, h) of the upright picture, read from the file header only (fast)."""
+    with Image.open(io.BytesIO(data)) as im:
+        w, h = im.size
+        turn = im.getexif().get(0x0112, 1) in (5, 6, 7, 8)     # EXIF orientation: turned a quarter
+    return (h, w) if turn else (w, h)
 
 
 def jpeg(data: bytes, longest: int) -> bytes:
@@ -722,8 +732,143 @@ def page_plan(slip_ids: list[str], pairs: list[tuple], extra_bills: list[str] = 
     return pages
 
 
-def build_pdf(pages: list[tuple], images: dict[str, bytes], longest: int = 1400) -> bytes:
-    """pages from page_plan(); images {id: original picture bytes}."""
+def page_key(page: tuple) -> str:
+    """A name for a page_plan() page that stays the same while its pictures do (the preview keeps edits by it)."""
+    if page[0] == "pair":
+        return "p:" + "+".join(_bills(page[1])) + "|" + "+".join(_bills(page[2]))
+    return f"{page[0]}:{page[1]}"
+
+
+def page_images(page: tuple) -> list[str]:
+    if page[0] == "pair":
+        return list(_bills(page[1])) + list(_bills(page[2]))
+    return [page[1]]
+
+
+def page_items(page: tuple, size_of) -> list[dict]:
+    """Where the pictures of a page_plan() page go -> [{'img', 'x', 'y', 'w', 'h', 'frame'}] in points from the top
+    left. size_of(picture id) -> (w, h) in pixels. A slip or bill alone is centred; a pair has the bill top-left and
+    the slip bottom-right (pair_layout); a group uses group_layout. Slips next to a bill get a thin edge."""
+    def item(i, r, frame=False):
+        x, y, w, h = r
+        return {"img": i, "x": x, "y": y, "w": w, "h": h, "frame": frame}
+
+    if page[0] in ("slip", "bill"):
+        return [item(page[1], _fit(size_of(page[1]), SINGLE_BOX, "center"))]
+    bs, ss = _bills(page[1]), _bills(page[2])
+    if len(bs) == 1 and len(ss) == 1:      # one bill, one slip: the usual layout
+        rb, rs = pair_layout(size_of(bs[0]), size_of(ss[0]))
+        rbs, rss = [rb], [rs]
+    else:
+        rbs, rss = group_layout([size_of(b) for b in bs], [size_of(x) for x in ss])
+    return [item(b, r) for b, r in zip(bs, rbs)] + [item(x, r, True) for x, r in zip(ss, rss)]
+
+
+def fit_page(size: tuple[int, int], scale: float = 1.0) -> tuple[float, float, float, float]:
+    """A picture centred on the page inside the margins, `scale` of the largest size that fits."""
+    x, y, w, h = _fit(size, (MARGIN, MARGIN, PAGE_W - MARGIN, PAGE_H - MARGIN), "center")
+    w2, h2 = w * scale, h * scale
+    return x + (w - w2) / 2, y + (h - h2) / 2, w2, h2
+
+
+def _clean_item(it) -> dict | None:
+    """A picture position sent by the preview, made safe: numbers, at least 2 pt, inside the page."""
+    try:
+        img = str(it["img"])
+        x, y, w, h = (float(it[k]) for k in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)) or w < 2 or h < 2:
+        return None
+    s = min(1.0, PAGE_W / w, PAGE_H / h)            # never larger than the page (keeps the shape)
+    w, h = w * s, h * s
+    x, y = min(max(x, 0.0), PAGE_W - w), min(max(y, 0.0), PAGE_H - h)
+    return {"img": img, "x": round(x, 2), "y": round(y, 2), "w": round(w, 2), "h": round(h, 2)}
+
+
+def compose(auto_pages: list[tuple], saved: list[dict] | None, size_of, known, framed=frozenset()) -> list[dict]:
+    """The pages to preview and print: the automatic pages (page_plan / plan_by_files) with the user's changes.
+
+    saved: the pages as the preview last sent them, [{'key', 'auto', 'items': [{'img', 'x', 'y', 'w', 'h'}]}], or
+    None. An automatic page always keeps its own pictures (they can be moved and resized but not removed) and keeps
+    the pictures the user added to it. A page the user added stays after the automatic page it followed (or the one
+    before that, when that one is gone). Pictures not in `known` (e.g. an extra file taken off) are dropped.
+    framed: pictures that get a thin edge when placed by hand (slips, PDF pages).
+    -> [{'key', 'auto', 'page' (the page_plan tuple or None), 'items': [{..., 'fixed', 'frame'}],
+         'default': the automatic items (automatic pages)}]"""
+    auto = {page_key(p): p for p in auto_pages}
+    saved_auto: dict[str, list] = {}
+    after: dict[str | None, list[dict]] = {}
+    anchor = None
+    for sp in saved or []:
+        if not isinstance(sp, dict):
+            continue
+        if sp.get("auto"):
+            if sp.get("key") in auto:
+                anchor = sp["key"]
+                saved_auto[anchor] = sp.get("items") or []
+        else:
+            after.setdefault(anchor, []).append(sp)
+
+    def manual(sp: dict) -> dict:
+        items = []
+        for it in sp.get("items") or []:
+            c = _clean_item(it)
+            if c and c["img"] in known:
+                items.append({**c, "fixed": False, "frame": c["img"] in framed})
+        return {"key": str(sp.get("key") or f"m{len(items)}"), "auto": False, "page": None, "items": items}
+
+    out = [manual(sp) for sp in after.get(None, [])]
+    for p in auto_pages:
+        k = page_key(p)
+        default = page_items(p, size_of)
+        own = {d["img"]: d for d in default}
+        items, have = [], set()
+        for it in saved_auto.get(k, []):
+            c = _clean_item(it)
+            if not c or c["img"] not in known:
+                continue
+            if c["img"] in own and c["img"] not in have:
+                have.add(c["img"])
+                items.append({**c, "fixed": True, "frame": own[c["img"]]["frame"]})
+            else:
+                items.append({**c, "fixed": False, "frame": c["img"] in framed})
+        items += [{**d, "fixed": True} for d in default if d["img"] not in have]
+        out.append({"key": k, "auto": True, "page": p, "items": items,
+                    "default": [{**d, "fixed": True} for d in default]})
+        out += [manual(sp) for sp in after.get(k, [])]
+    return out
+
+
+def split_upload(name: str, data: bytes, dpi: int = 150, max_pages: int = 60) -> list[tuple[str, bytes, str]]:
+    """An extra file for the preview -> [(label, picture bytes, kind)]: a picture as it is ('img'), or every page of a
+    PDF as a picture ('pdf'), at most max_pages pages."""
+    if data[:5] == b"%PDF-" or name.lower().endswith(".pdf"):
+        import pymupdf
+
+        doc = pymupdf.open(stream=data, filetype="pdf")
+        out = []
+        for n, page in enumerate(doc, 1):
+            if n > max_pages:
+                break
+            pix = page.get_pixmap(dpi=dpi, alpha=False)
+            out.append((f"หน้า {n} • {name}", pix.tobytes("jpeg", jpg_quality=88), "pdf"))
+        return out
+    open_image(data)          # raises when it is not a picture
+    return [(name, data, "img")]
+
+
+def _pdf_pic(cache: dict, images: dict[str, bytes], i: str, longest: int) -> tuple[bytes, tuple[int, int]]:
+    if i not in cache:
+        data = jpeg(images[i], longest)
+        cache[i] = (data, Image.open(io.BytesIO(data)).size)
+    return cache[i]
+
+
+def render_pdf(pages: list[list[dict]], images: dict[str, bytes], longest: int = 1400,
+               sharp: frozenset = frozenset(), cache: dict | None = None) -> bytes:
+    """A4 pages, each a list of pictures placed at {'img', 'x', 'y', 'w', 'h'} (points from the top left; a picture
+    with 'frame' gets a thin grey edge). Later pictures lie on top. sharp: pictures kept larger (PDF pages)."""
     from fpdf import FPDF
 
     pdf = FPDF(unit="pt", format=(PAGE_W, PAGE_H))
@@ -731,34 +876,21 @@ def build_pdf(pages: list[tuple], images: dict[str, bytes], longest: int = 1400)
     pdf.set_margins(0, 0, 0)
     pdf.set_draw_color(200, 200, 200)
     pdf.set_line_width(0.5)
-    cache: dict[str, tuple[bytes, tuple[int, int]]] = {}
-
-    def pic(i: str):
-        if i not in cache:
-            data = jpeg(images[i], longest)
-            cache[i] = (data, Image.open(io.BytesIO(data)).size)
-        return cache[i]
-
-    def place(i: str, rect, frame: bool = False) -> None:
-        x, y, w, h = rect
-        pdf.image(io.BytesIO(pic(i)[0]), x=x, y=y, w=w, h=h)
-        if frame:
-            pdf.rect(x, y, w, h)
-
-    for page in pages:
+    cache = {} if cache is None else cache
+    for items in pages:
         pdf.add_page()
-        if page[0] in ("slip", "bill"):
-            place(page[1], _fit(pic(page[1])[1], SINGLE_BOX, "center"))
-        else:
-            _, bill, slip = page
-            bs, ss = _bills(bill), _bills(slip)
-            if len(bs) == 1 and len(ss) == 1:      # one bill, one slip: the usual layout
-                rb, rs = pair_layout(pic(bs[0])[1], pic(ss[0])[1])
-                rbs, rss = [rb], [rs]
-            else:
-                rbs, rss = group_layout([pic(b)[1] for b in bs], [pic(x)[1] for x in ss])
-            for b, rb in zip(bs, rbs):
-                place(b, rb)
-            for x, rs in zip(ss, rss):
-                place(x, rs, frame=True)   # thin grey edge: the white slip stays visible on white paper
+        for it in items:
+            if it["img"] not in images:
+                continue
+            data, _ = _pdf_pic(cache, images, it["img"], 2000 if it["img"] in sharp else longest)
+            pdf.image(io.BytesIO(data), x=it["x"], y=it["y"], w=it["w"], h=it["h"])
+            if it.get("frame"):
+                pdf.rect(it["x"], it["y"], it["w"], it["h"])   # thin grey edge: a white slip stays visible
     return bytes(pdf.output())
+
+
+def build_pdf(pages: list[tuple], images: dict[str, bytes], longest: int = 1400) -> bytes:
+    """pages from page_plan(); images {id: original picture bytes}. The automatic layout, no hand changes."""
+    cache: dict[str, tuple[bytes, tuple[int, int]]] = {}
+    items = [page_items(p, lambda i: _pdf_pic(cache, images, i, longest)[1]) for p in pages]
+    return render_pdf(items, images, longest, cache=cache)
