@@ -418,6 +418,19 @@ def daily_section() -> None:
             },
         )
 
+        # spellings in the POs that were counted as a product (its ชื่อใน PO) -> shown so a wrong link is easy to spot
+        merged = {}
+        for r in summary.rows:
+            other = sorted(n for n in r.po_names if n != r.name)
+            if r.matched and other:
+                merged.setdefault(r.name, set()).update(other)
+        if merged:
+            with st.expander(f"🔗 ชื่อใน PO ที่สะกดต่าง แต่รวมเข้ากับสินค้าเดิม ({len(merged)} รายการ)"):
+                st.caption("ชื่อเหล่านี้จับคู่ไว้ในช่อง *ชื่อใน PO* ของแท็บ 🗂️ ข้อมูลสินค้า จึงรวมเป็นแถวเดียวกับสินค้านั้น • "
+                           "ถ้าคู่ไหนไม่ใช่สินค้าเดียวกัน ให้ลบชื่อนั้นออกจากช่อง *ชื่อใน PO* ของสินค้านั้น")
+                st.dataframe(pd.DataFrame([{"สินค้า (ชื่อในตาราง)": k, "ชื่อที่เขียนใน PO": " | ".join(sorted(v))}
+                                           for k, v in merged.items()]), hide_index=True, width="stretch")
+
     if summary.unmatched or summary.missing_category:
         unmatched_panel(summary.unmatched, summary.missing_category, products, sup)
 
