@@ -161,6 +161,7 @@ def aggregate(
 ) -> Summary:
     """
     Group by (item name, unit, unit price); split quantity by column (date + file-name tag).
+    A PO name found in the product list (its name or a ชื่อใน PO spelling) counts as that product's name.
     Order: Sup no. (A -> C -> M -> S -> X, then number), then the product's row in the product list;
     items not in the product list go last (by name).
     """
@@ -188,10 +189,13 @@ def aggregate(
         for it in po.items:
             name = name_alias.get(it.name, it.name)
             unit = unit_alias.get(it.unit, it.unit)
+            info = product_lookup.get(norm(name)) or product_lookup.get(norm(it.name))
+            if info is not None:
+                # a spelling linked to a product (ชื่อใน PO) is the same item -> one row, under the product's name
+                name = info.name
             key = (name, unit, it.unit_price)
             row = groups.get(key)
             if row is None:
-                info = product_lookup.get(norm(name)) or product_lookup.get(norm(it.name))
                 row = groups[key] = SummaryRow(
                     category=info.category if info else "",
                     name=name, unit=unit, unit_price=it.unit_price,
