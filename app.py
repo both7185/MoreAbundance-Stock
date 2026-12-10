@@ -46,7 +46,7 @@ from products import (
     save_products_local,
 )
 from report_builder import (
-    aggregate, build_workbook, col_label, col_sort_key, date_range_label, is_update, latest_prices, load_catalog, po_tag,
+    aggregate, build_workbook, merge_candidates, col_label, col_sort_key, date_range_label, is_update, latest_prices, load_catalog, po_tag,
     price_check, split_tags,
 )
 from report_pdf import build_pdf
@@ -367,10 +367,16 @@ def daily_section() -> None:
     # --------------------------------------------------------------------------- #
     sup = current_sup()
     products = current_products(sup)
-    summary = aggregate(pos, date_for_po, catalog, build_lookup(products), apply_aliases, tag_for_po)
+    lookup = build_lookup(products)
+    # spellings linked to a product keep their own row until the user ticks รวม (merge_box below)
+    candidates = merge_candidates(aggregate(pos, date_for_po, catalog, lookup, apply_aliases, tag_for_po))
 
-    st.subheader(f"2. ตารางสรุป — {date_range_label(summary.dates)}")
+    st.subheader(f"2. ตารางสรุป — {date_range_label(dates_of(date_for_po, pos))}")
     preview_box = st.container()   # filled after the ทุน editor below, so typed costs show at once
+    merge_box = st.container()
+    with merge_box:
+        merge_names = merge_choice(candidates)
+    summary = aggregate(pos, date_for_po, catalog, lookup, apply_aliases, tag_for_po, merge_names)
     cost_editor(summary, products, sup)
 
     with preview_box:
@@ -418,18 +424,6 @@ def daily_section() -> None:
             },
         )
 
-        # spellings in the POs that were counted as a product (its ชื่อใน PO) -> shown so a wrong link is easy to spot
-        merged = {}
-        for r in summary.rows:
-            other = sorted(n for n in r.po_names if n != r.name)
-            if r.matched and other:
-                merged.setdefault(r.name, set()).update(other)
-        if merged:
-            with st.expander(f"🔗 ชื่อใน PO ที่สะกดต่าง แต่รวมเข้ากับสินค้าเดิม ({len(merged)} รายการ)"):
-                st.caption("ชื่อเหล่านี้จับคู่ไว้ในช่อง *ชื่อใน PO* ของแท็บ 🗂️ ข้อมูลสินค้า จึงรวมเป็นแถวเดียวกับสินค้านั้น • "
-                           "ถ้าคู่ไหนไม่ใช่สินค้าเดียวกัน ให้ลบชื่อนั้นออกจากช่อง *ชื่อใน PO* ของสินค้านั้น")
-                st.dataframe(pd.DataFrame([{"สินค้า (ชื่อในตาราง)": k, "ชื่อที่เขียนใน PO": " | ".join(sorted(v))}
-                                           for k, v in merged.items()]), hide_index=True, width="stretch")
 
     if summary.unmatched or summary.missing_category:
         unmatched_panel(summary.unmatched, summary.missing_category, products, sup)
@@ -624,6 +618,49 @@ def cost_editor(summary, products: list[dict], sup: dict) -> None:
                 st.rerun()
         if changes:
             b2.caption("⚠️ ทุนที่แก้ยังไม่ได้บันทึกลงข้อมูลสินค้า (แต่ใช้ในตารางและ Excel ด้านล่างแล้ว)")
+
+
+def dates_of(date_for_po: dict, pos) -> list:
+    return sorted({date_for_po[p.filename] for p in pos})
+
+
+def merge_choice(candidates: list[tuple[str, str]]) -> set[str]:
+    """
+    Names in the POs that are linked to a product under another spelling (ชื่อใน PO).
+    They keep their own row unless the user ticks รวม. Choices last for this browser session.
+    """
+    if not candidates:
+        return set()
+    chosen = st.session_state.setdefault("merge_ok", {})   # (po name, product) -> bool
+    n_wait = sum(not chosen.get(c, False) for c in candidates)
+    with st.expander(f"🔗 ชื่อใน PO ที่สะกดต่างจากสินค้าเดิม — ยืนยันการรวม ({len(candidates)} รายการ"
+                     + (f", รอยืนยัน {n_wait}" if n_wait else "") + ")", expanded=bool(n_wait)):
+        st.caption("ชื่อเหล่านี้จับคู่กับสินค้าไว้ในช่อง *ชื่อใน PO* ของแท็บ 🗂️ ข้อมูลสินค้า • "
+                   "ติ๊ก **รวม** เพื่อรวมเป็นแถวเดียวกับสินค้านั้น ถ้าไม่ติ๊กจะแยกแถวไว้ (ยังใช้หมวดหมู่/Sup no./ทุนของสินค้านั้น) • "
+                   "ถ้าคู่ไหนไม่ใช่สินค้าเดียวกัน ให้ลบชื่อนั้นออกจากช่อง *ชื่อใน PO*")
+        b1, b2, _ = st.columns([1, 1, 4])
+        for col, label, value in ((b1, "✅ รวมทั้งหมด", True), (b2, "↩️ ไม่รวมทั้งหมด", False)):
+            if col.button(label, key=f"merge_all_{value}"):
+                chosen.update({c: value for c in candidates})
+                st.session_state["merge_ver"] = st.session_state.get("merge_ver", 0) + 1   # fresh table
+                st.rerun()
+        df = pd.DataFrame([{"รวม": chosen.get(c, False), "ชื่อที่เขียนใน PO": c[0], "รวมเข้ากับสินค้า": c[1]}
+                           for c in candidates])
+        version = st.session_state.get("merge_ver", 0)
+        edited = st.data_editor(
+            df, hide_index=True, width="stretch", disabled=["ชื่อที่เขียนใน PO", "รวมเข้ากับสินค้า"],
+            column_config={"รวม": st.column_config.CheckboxColumn(width="small")},
+            key=f"merge_{version}_" + "|".join(a for a, _ in candidates),
+        )
+        changed = False
+        for c, ok in zip(candidates, edited["รวม"]):
+            if bool(ok) != chosen.get(c, False):
+                chosen[c] = bool(ok)
+                changed = True
+        if changed:   # redraw so the counter in the title and the table follow the ticks
+            st.session_state["merge_ver"] = version + 1
+            st.rerun()
+    return {a for (a, b) in candidates if chosen.get((a, b), False)}
 
 
 def unmatched_panel(unmatched, missing, products: list[dict], sup: dict) -> None:

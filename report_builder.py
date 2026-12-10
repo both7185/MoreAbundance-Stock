@@ -158,10 +158,12 @@ def aggregate(
     product_lookup: dict | None = None,
     apply_aliases: bool = True,
     tag_for_po: dict[str, str] | None = None,
+    merge_names: set[str] | None = None,
 ) -> Summary:
     """
     Group by (item name, unit, unit price); split quantity by column (date + file-name tag).
-    A PO name found in the product list (its name or a ชื่อใน PO spelling) counts as that product's name.
+    A PO spelling linked to a product (ชื่อใน PO) gets the product's หมวดหมู่ / Sup no. / ทุน, but joins the
+    product's row only when its name is in merge_names (the user confirmed it); otherwise it keeps its own row.
     Order: Sup no. (A -> C -> M -> S -> X, then number), then the product's row in the product list;
     items not in the product list go last (by name).
     """
@@ -190,8 +192,8 @@ def aggregate(
             name = name_alias.get(it.name, it.name)
             unit = unit_alias.get(it.unit, it.unit)
             info = product_lookup.get(norm(name)) or product_lookup.get(norm(it.name))
-            if info is not None:
-                # a spelling linked to a product (ชื่อใน PO) is the same item -> one row, under the product's name
+            if info is not None and (norm(name) == norm(info.name) or name in (merge_names or ())):
+                # same name, or a spelling the user confirmed -> one row, under the product's name
                 name = info.name
             key = (name, unit, it.unit_price)
             row = groups.get(key)
@@ -219,6 +221,16 @@ def aggregate(
     )
     columns = sorted(po_totals, key=col_sort_key)
     return Summary(columns, [r for _, r in rows], po_totals, po_numbers, files_by_col)
+
+
+def merge_candidates(summary: Summary) -> list[tuple[str, str]]:
+    """(PO name, product name) for rows matched through a different spelling that kept their own row."""
+    from products import norm
+    out = []
+    for r in summary.rows:
+        if r.matched and norm(r.name) != norm(r.product_name) and (r.name, r.product_name) not in out:
+            out.append((r.name, r.product_name))
+    return out
 
 
 def price_check(summary: Summary) -> list[dict]:
